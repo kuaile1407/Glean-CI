@@ -1,0 +1,191 @@
+# Public CI build workflow — runs in this public repo (Actions free unlimited).
+#
+# Triggered by: repository_dispatch event from kuaile1407/Glean (private).
+# Source code is checked out from the private repo at the tagged ref using
+# PRIVATE_REPO_TOKEN, built here, then the artifacts are uploaded back to
+# the private repo's Release.
+#
+# Why this layout: public repos have unlimited GitHub Actions minutes, while
+# the private repo retains all source code. This repo never commits source;
+# only this workflow file lives here. Build logs may reveal code snippets on
+# failure (file paths, function names, error stacks) — that's the accepted
+# tradeoff for free CI.
+
+name: Build
+
+on:
+  repository_dispatch:
+    types: [build-release]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: write  # needed by softprops/action-gh-release for public-repo fallback
+
+concurrency:
+  group: build-${{ github.event.client_payload.tag || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: Build Glean.app (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-14
+            archive-suffix: macos-aarch64
+          - arch: x86_64
+            runner: macos-13
+            archive-suffix: macos-x86_64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash -el {0}
+
+    steps:
+      - name: Resolve tag
+        id: ver
+        run: |
+          TAG="${{ github.event.client_payload.tag || inputs.tag }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "building tag=${TAG} version=${VERSION}"
+
+      - name: Checkout private repo at tag
+        uses: actions/checkout@v4
+        with:
+          repository: kuaile1407/Glean
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          ref: ${{ steps.ver.outputs.tag }}
+          fetch-depth: 0
+
+      # Caches — keyed on the private repo's lock files (visible to this runner
+      # after checkout). Same setup as the private repo's original release.yml.
+      - name: Cache cargo registry + git
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('src/tauri/Cargo.lock', 'src/tauri/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+
+      - name: Cache conda env
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/miniconda3/envs/glean
+            ~/.cache/pip
+          key: conda-env-${{ runner.os }}-${{ hashFiles('environment.yml', 'requirements.txt', 'requirements-dev.txt') }}
+          restore-keys: |
+            conda-env-${{ runner.os }}-
+
+      - name: Cache PyInstaller bincache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Application Support/pyinstaller
+          key: pyinstaller-bincache-${{ runner.os }}-py311-${{ hashFiles('environment.yml', 'requirements.txt', 'scripts/package/glean_backend.spec') }}
+          restore-keys: |
+            pyinstaller-bincache-${{ runner.os }}-py311-
+
+      - name: Setup miniconda (glean env)
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          environment-file: environment.yml
+          activate-environment: glean
+          auto-activate-base: false
+          auto-update-conda: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: src/frontend/package-lock.json
+
+      - name: Install frontend deps
+        working-directory: src/frontend
+        run: npm ci
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2.0.0" --locked
+
+      - name: Build PyInstaller backend bundle
+        run: |
+          GLEAN_PYTHON="$(conda run -n glean which python)"
+          echo "using python: $GLEAN_PYTHON"
+          bash scripts/package/build_macos.sh
+          BUNDLE_EXE="build/dist/GleanBackend/GleanBackend"
+          "$BUNDLE_EXE" --help
+
+      - name: Build Tauri Glean.app
+        working-directory: src/tauri
+        env:
+          TAURI_BUNDLES: app
+        run: cargo tauri build --bundles app
+
+      - name: Smoke test Glean.app
+        run: |
+          APP="src/tauri/target/release/bundle/macos/Glean.app"
+          BIN="$APP/Contents/MacOS/glean-desktop"
+          "$BIN" &
+          APP_PID=$!
+          HEALTH_OK=0
+          for i in {1..60}; do
+            for p in 4173 4174 4175 4176 4177 4178; do
+              if curl -sf "http://127.0.0.1:$p/api/health" | grep -q '"status":"ok"'; then
+                HEALTH_OK=1
+                echo "backend ready on port $p after ${i}s"
+                break 2
+              fi
+            done
+            sleep 1
+          done
+          kill $APP_PID 2>/dev/null || true
+          pkill -f "GleanBackend" 2>/dev/null || true
+          if [[ $HEALTH_OK -ne 1 ]]; then
+            echo "::error::backend health check failed"
+            exit 1
+          fi
+          echo "smoke test passed"
+
+      - name: Pack artifacts
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          ARCH_SUFFIX="${{ matrix.archive-suffix }}"
+          APP="src/tauri/target/release/bundle/macos/Glean.app"
+          ARTIFACT_APP="Glean-${VERSION}-${ARCH_SUFFIX}.app.tar.gz"
+          tar -czf "$ARTIFACT_APP" -C "$(dirname "$APP")" "$(basename "$APP")"
+          ls -lh "$ARTIFACT_APP"
+          ARTIFACT_BACKEND="GleanBackend-${VERSION}-${ARCH_SUFFIX}.tar.gz"
+          tar -czf "$ARTIFACT_BACKEND" -C build/dist GleanBackend
+          ls -lh "$ARTIFACT_BACKEND"
+
+      # Upload to the *private* repo's Release using PRIVATE_REPO_TOKEN.
+      # If the Release doesn't exist yet, create it first.
+      - name: Ensure Release exists + upload assets
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          VERSION="${{ steps.ver.outputs.version }}"
+          PRIVATE_REPO="kuaile1407/Glean"
+
+          # Create release if missing (don't fail if it already exists)
+          gh release create "$TAG" \
+            --repo "$PRIVATE_REPO" \
+            --title "Glean ${VERSION}" \
+            --notes "Release ${VERSION} (built by Glean-CI public workflow)" \
+            --target develop 2>/dev/null || echo "release already exists"
+
+          # Upload assets
+          gh release upload "$TAG" \
+            Glean-${VERSION}-*.tar.gz \
+            --repo "$PRIVATE_REPO" --clobber
