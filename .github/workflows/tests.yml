@@ -28,12 +28,6 @@ on:
       source_ref:
         description: "Ref (refs/heads/main or refs/tags/v1.2.3)"
         required: true
-      run_smoke:
-        description: "Run smoke tests?"
-        required: false
-        type: choice
-        default: "false"
-        options: ["true", "false"]
 
 permissions:
   contents: read
@@ -51,15 +45,13 @@ jobs:
       source_repo: ${{ steps.r.outputs.source_repo }}
       source_sha: ${{ steps.r.outputs.source_sha }}
       source_ref: ${{ steps.r.outputs.source_ref }}
-      run_smoke: ${{ steps.r.outputs.run_smoke }}
     steps:
       - id: r
         run: |
           echo "source_repo=${{ github.event.client_payload.source_repo || github.event.inputs.source_repo }}" >> "$GITHUB_OUTPUT"
           echo "source_sha=${{ github.event.client_payload.source_sha || github.event.inputs.source_sha }}" >> "$GITHUB_OUTPUT"
           echo "source_ref=${{ github.event.client_payload.source_ref || github.event.inputs.source_ref }}" >> "$GITHUB_OUTPUT"
-          echo "run_smoke=${{ github.event.client_payload.run_smoke || github.event.inputs.run_smoke || 'false' }}" >> "$GITHUB_OUTPUT"
-          echo "resolved: repo=${{ github.event.client_payload.source_repo || github.event.inputs.source_repo }} sha=${{ github.event.client_payload.source_sha || github.event.inputs.source_sha }} ref=${{ github.event.client_payload.source_ref || github.event.inputs.source_ref }} smoke=${{ github.event.client_payload.run_smoke || github.event.inputs.run_smoke || 'false' }}"
+          echo "resolved: repo=${{ github.event.client_payload.source_repo || github.event.inputs.source_repo }} sha=${{ github.event.client_payload.source_sha || github.event.inputs.source_sha }} ref=${{ github.event.client_payload.source_ref || github.event.inputs.source_ref }}"
 
   backend:
     name: Backend (ruff + pytest)
@@ -94,14 +86,8 @@ jobs:
       - name: Ruff lint
         run: ruff check src/backend tests/backend
 
-      - name: Pytest (exclude smoke and slow, forked for memory isolation)
-        run: PYTHONPATH=src python -m pytest tests/backend -m "not smoke and not slow" --forked -ra
-
-      - name: Pytest smoke (real LLM/ASR)
-        if: needs.resolve.outputs.run_smoke == 'true'
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: PYTHONPATH=src python -m pytest tests/backend -m smoke --forked -ra
+      - name: Pytest (exclude slow, forked for memory isolation)
+        run: PYTHONPATH=src python -m pytest tests/backend -m "not slow" --forked -ra
 
       - name: Report failure as issue
         if: failure()
@@ -110,7 +96,6 @@ jobs:
           SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
           SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
-          RUN_SMOKE: ${{ needs.resolve.outputs.run_smoke }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh issue create --repo "$SOURCE_REPO" \
@@ -119,7 +104,6 @@ jobs:
 
           - Source: \`$SOURCE_REPO@$SOURCE_SHA\`
           - Ref: \`$SOURCE_REF\`
-          - Smoke: \`$RUN_SMOKE\`
           - Run: $RUN_URL"
 
   frontend-unit:
