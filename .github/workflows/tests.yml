@@ -8,7 +8,7 @@
 # 534/535 tests pass on ubuntu-latest.
 #
 # Failure reporting: each job opens an issue in the source (private) repo
-# via PRIVATE_REPO_TOKEN. Issue title prefixed with "🚨 CI failed:" for
+# via PUBLIC_REPO_TOKEN. Issue title prefixed with "🚨 CI failed:" for
 # quick filtering.
 
 name: Tests (outsourced)
@@ -73,7 +73,7 @@ jobs:
         with:
           repository: ${{ needs.resolve.outputs.source_repo }}
           ref: ${{ needs.resolve.outputs.source_sha }}
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PUBLIC_REPO_TOKEN }}
 
       - name: Setup Conda
         uses: conda-incubator/setup-miniconda@v3
@@ -101,7 +101,7 @@ jobs:
       - name: Report failure as issue
         if: failure()
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
           SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
           SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
@@ -129,7 +129,7 @@ jobs:
         with:
           repository: ${{ needs.resolve.outputs.source_repo }}
           ref: ${{ needs.resolve.outputs.source_sha }}
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PUBLIC_REPO_TOKEN }}
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -161,7 +161,7 @@ jobs:
       - name: Report failure as issue
         if: failure()
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
           SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
           SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
@@ -186,7 +186,7 @@ jobs:
         with:
           repository: ${{ needs.resolve.outputs.source_repo }}
           ref: ${{ needs.resolve.outputs.source_sha }}
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PUBLIC_REPO_TOKEN }}
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -225,7 +225,7 @@ jobs:
       - name: Report failure as issue
         if: failure()
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
           SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
           SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
@@ -250,7 +250,7 @@ jobs:
         with:
           repository: ${{ needs.resolve.outputs.source_repo }}
           ref: ${{ needs.resolve.outputs.source_sha }}
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PUBLIC_REPO_TOKEN }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -287,7 +287,7 @@ jobs:
       - name: Report failure as issue
         if: failure()
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
           SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
           SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
           SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
