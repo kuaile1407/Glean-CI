@@ -84,19 +84,24 @@ jobs:
           use-only-tar-bz2: true
 
       - name: Install dev dependencies
-        run: pip install -r requirements-dev.txt
+        run: |
+          pip install -r requirements-dev.txt
+          # pytest-forked: each test forks a subprocess so a single OOM
+          # (onnxruntime + lancedb + langgraph loads) cannot accumulate
+          # across tests and kill the whole pytest run.
+          pip install pytest-forked
 
       - name: Ruff lint
         run: ruff check src/backend tests/backend
 
-      - name: Pytest (exclude smoke and slow)
-        run: PYTHONPATH=src python -m pytest tests/backend -m "not smoke and not slow" -ra
+      - name: Pytest (exclude smoke and slow, forked for memory isolation)
+        run: PYTHONPATH=src python -m pytest tests/backend -m "not smoke and not slow" --forked -ra
 
       - name: Pytest smoke (real LLM/ASR)
         if: needs.resolve.outputs.run_smoke == 'true'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: PYTHONPATH=src python -m pytest tests/backend -m smoke -ra
+        run: PYTHONPATH=src python -m pytest tests/backend -m smoke --forked -ra
 
       - name: Report failure as issue
         if: failure()
@@ -251,6 +256,20 @@ jobs:
           repository: ${{ needs.resolve.outputs.source_repo }}
           ref: ${{ needs.resolve.outputs.source_sha }}
           token: ${{ secrets.PUBLIC_REPO_TOKEN }}
+
+      - name: Install Linux system dependencies for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libglib2.0-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
