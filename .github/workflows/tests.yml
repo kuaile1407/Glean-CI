@@ -1,0 +1,301 @@
+# Outsourced tests — receives repository_dispatch from private repo
+# kuaile1407/Glean and runs full test suite here (public repo = unlimited
+# free Actions minutes). All runners are Linux (1x billing, near-zero cost).
+#
+# Why Linux: private repo's macOS runner OOM-killed pytest (onnxruntime +
+# lancedb + langgraph + mlx-whisper exhausted 14GB RAM). mlx-whisper is
+# guarded by PEP 508 marker (auto-skip on Linux) + sys.platform check, so
+# 534/535 tests pass on ubuntu-latest.
+#
+# Failure reporting: each job opens an issue in the source (private) repo
+# via PRIVATE_REPO_TOKEN. Issue title prefixed with "🚨 CI failed:" for
+# quick filtering.
+
+name: Tests (outsourced)
+
+on:
+  repository_dispatch:
+    types: [run-tests]
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "Full repo slug, e.g. kuaile1407/Glean"
+        required: true
+        default: "kuaile1407/Glean"
+      source_sha:
+        description: "Commit SHA to test"
+        required: true
+      source_ref:
+        description: "Ref (refs/heads/main or refs/tags/v1.2.3)"
+        required: true
+      run_smoke:
+        description: "Run smoke tests?"
+        required: false
+        type: choice
+        default: "false"
+        options: ["true", "false"]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: outsourced-tests-${{ github.event.client_payload.source_ref || github.event.inputs.source_ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve:
+    name: Resolve dispatch payload
+    runs-on: ubuntu-latest
+    outputs:
+      source_repo: ${{ steps.r.outputs.source_repo }}
+      source_sha: ${{ steps.r.outputs.source_sha }}
+      source_ref: ${{ steps.r.outputs.source_ref }}
+      run_smoke: ${{ steps.r.outputs.run_smoke }}
+    steps:
+      - id: r
+        run: |
+          echo "source_repo=${{ github.event.client_payload.source_repo || github.event.inputs.source_repo }}" >> "$GITHUB_OUTPUT"
+          echo "source_sha=${{ github.event.client_payload.source_sha || github.event.inputs.source_sha }}" >> "$GITHUB_OUTPUT"
+          echo "source_ref=${{ github.event.client_payload.source_ref || github.event.inputs.source_ref }}" >> "$GITHUB_OUTPUT"
+          echo "run_smoke=${{ github.event.client_payload.run_smoke || github.event.inputs.run_smoke || 'false' }}" >> "$GITHUB_OUTPUT"
+          echo "resolved: repo=${{ github.event.client_payload.source_repo || github.event.inputs.source_repo }} sha=${{ github.event.client_payload.source_sha || github.event.inputs.source_sha }} ref=${{ github.event.client_payload.source_ref || github.event.inputs.source_ref }} smoke=${{ github.event.client_payload.run_smoke || github.event.inputs.run_smoke || 'false' }}"
+
+  backend:
+    name: Backend (ruff + pytest)
+    needs: resolve
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.resolve.outputs.source_repo }}
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+
+      - name: Setup Conda
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          environment-file: environment.yml
+          activate-environment: glean
+          auto-update-conda: false
+          use-only-tar-bz2: true
+
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Ruff lint
+        run: ruff check src/backend tests/backend
+
+      - name: Pytest (exclude smoke and slow)
+        run: PYTHONPATH=src python -m pytest tests/backend -m "not smoke and not slow" -ra
+
+      - name: Pytest smoke (real LLM/ASR)
+        if: needs.resolve.outputs.run_smoke == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: PYTHONPATH=src python -m pytest tests/backend -m smoke -ra
+
+      - name: Report failure as issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
+          SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
+          RUN_SMOKE: ${{ needs.resolve.outputs.run_smoke }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$SOURCE_REPO" \
+            --title "🚨 CI failed: backend ($SOURCE_REF)" \
+            --body "Backend job failed in Glean-CI.
+
+          - Source: \`$SOURCE_REPO@$SOURCE_SHA\`
+          - Ref: \`$SOURCE_REF\`
+          - Smoke: \`$RUN_SMOKE\`
+          - Run: $RUN_URL"
+
+  frontend-unit:
+    name: Frontend (vitest)
+    needs: resolve
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.resolve.outputs.source_repo }}
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: src/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint (eslint)
+        run: npm run lint
+
+      - name: Format check (prettier)
+        run: npm run format:check
+
+      - name: Run vitest with coverage
+        run: npm test
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: src/frontend/coverage/
+          retention-days: 7
+
+      - name: Report failure as issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
+          SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$SOURCE_REPO" \
+            --title "🚨 CI failed: frontend-unit ($SOURCE_REF)" \
+            --body "Frontend unit job failed in Glean-CI.
+
+          - Source: \`$SOURCE_REPO@$SOURCE_SHA\`
+          - Run: $RUN_URL"
+
+  frontend-e2e:
+    name: Frontend E2E (Playwright)
+    needs: resolve
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.resolve.outputs.source_repo }}
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: src/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        run: npm run test:e2e
+        env:
+          CI: "true"
+
+      - name: Upload Playwright report
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: src/frontend/playwright-report/
+          retention-days: 7
+
+      - name: Upload Playwright traces
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: src/frontend/test-results/
+          retention-days: 7
+
+      - name: Report failure as issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
+          SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$SOURCE_REPO" \
+            --title "🚨 CI failed: frontend-e2e ($SOURCE_REF)" \
+            --body "Playwright E2E job failed in Glean-CI.
+
+          - Source: \`$SOURCE_REPO@$SOURCE_SHA\`
+          - Run: $RUN_URL"
+
+  tauri-build:
+    name: Tauri launcher (build only, no bundle)
+    needs: resolve
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/tauri
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.resolve.outputs.source_repo }}
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src/tauri/Cargo.lock', 'src/tauri/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      # tauri.conf.json resources glob references ../../build/dist/GleanBackend/**/*
+      # which is produced by PyInstaller in release builds. Tests workflow doesn't
+      # build backend, so create empty placeholder to satisfy resources glob match.
+      - name: Create GleanBackend placeholder for resources glob
+        run: mkdir -p ../../build/dist/GleanBackend && touch ../../build/dist/GleanBackend/.gitkeep
+
+      # generate_context! macro validates frontendDist path at cargo check time.
+      # Create empty dist/index.html placeholder to pass cargo check.
+      - name: Create frontend dist placeholder
+        run: mkdir -p ../frontend/dist && echo "<html></html>" > ../frontend/dist/index.html
+
+      - name: Cargo check (no bundle)
+        run: cargo check --manifest-path Cargo.toml
+
+      - name: Cargo clippy (warnings as errors)
+        run: cargo clippy --manifest-path Cargo.toml -- -D warnings
+        continue-on-error: true # clippy warnings non-blocking for now
+
+      - name: Report failure as issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          SOURCE_REPO: ${{ needs.resolve.outputs.source_repo }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
+          SOURCE_REF: ${{ needs.resolve.outputs.source_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$SOURCE_REPO" \
+            --title "🚨 CI failed: tauri-build ($SOURCE_REF)" \
+            --body "Tauri build job failed in Glean-CI.
+
+          - Source: \`$SOURCE_REPO@$SOURCE_SHA\`
+          - Run: $RUN_URL"
