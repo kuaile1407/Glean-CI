@@ -266,10 +266,7 @@ jobs:
         run: cargo install tauri-cli --version "^2.0.0" --locked
 
       - name: Build PyInstaller backend bundle
-        run: |
-          conda init powershell | Out-Null
-          . $PROFILE
-          .\scripts\package\build_windows.ps1 -CondaEnv glean
+        run: .\scripts\package\build_windows.ps1 -CondaEnv glean
 
       - name: Build Tauri Glean.exe (NSIS only)
         working-directory: src/tauri
