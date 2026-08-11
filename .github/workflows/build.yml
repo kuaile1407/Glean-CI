@@ -2,7 +2,7 @@
 #
 # Triggered by: repository_dispatch event from kuaile1407/Glean (private).
 # Source code is checked out from the private repo at the tagged ref using
-# PRIVATE_REPO_TOKEN, built here, then the artifacts are uploaded back to
+# PUBLIC_REPO_TOKEN, built here, then the artifacts are uploaded back to
 # the private repo's Release.
 #
 # Why this layout: public repos have unlimited GitHub Actions minutes, while
@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kuaile1407/Glean
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PUBLIC_REPO_TOKEN }}
           ref: ${{ steps.ver.outputs.tag }}
           fetch-depth: 0
 
@@ -168,11 +168,11 @@ jobs:
           tar -czf "$ARTIFACT_BACKEND" -C build/dist GleanBackend
           ls -lh "$ARTIFACT_BACKEND"
 
-      # Upload to the *private* repo's Release using PRIVATE_REPO_TOKEN.
+      # Upload to the *private* repo's Release using PUBLIC_REPO_TOKEN.
       # If the Release doesn't exist yet, create it first.
       - name: Ensure Release exists + upload assets
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
           VERSION="${{ steps.ver.outputs.version }}"
@@ -211,7 +211,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kuaile1407/Glean
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.PUBLIC_REPO_TOKEN }}
           ref: ${{ steps.ver.outputs.tag }}
           fetch-depth: 0
 
@@ -325,7 +325,7 @@ jobs:
 
       - name: Ensure Release exists + upload assets
         env:
-          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
         run: |
           $TAG = "${{ steps.ver.outputs.tag }}"
           $VERSION = "${{ steps.ver.outputs.version }}"
