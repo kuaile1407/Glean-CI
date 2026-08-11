@@ -189,3 +189,158 @@ jobs:
           gh release upload "$TAG" \
             Glean-${VERSION}-*.tar.gz \
             --repo "$PRIVATE_REPO" --clobber
+
+  build-windows:
+    name: Build Glean.exe (Windows x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Resolve tag
+        id: ver
+        shell: bash
+        run: |
+          TAG="${{ github.event.client_payload.tag || inputs.tag }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "building tag=${TAG} version=${VERSION}"
+
+      - name: Checkout private repo at tag
+        uses: actions/checkout@v4
+        with:
+          repository: kuaile1407/Glean
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          ref: ${{ steps.ver.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Cache cargo registry + git
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+          key: cargo-registry-Windows-${{ hashFiles('src/tauri/Cargo.lock', 'src/tauri/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-Windows-
+
+      - name: Cache conda env
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.CONDA }}\envs\glean
+            ~\AppData\Local\pip\Cache
+          key: conda-env-Windows-${{ hashFiles('environment.yml', 'requirements.txt', 'requirements-dev.txt') }}
+          restore-keys: |
+            conda-env-Windows-
+
+      - name: Cache PyInstaller bincache
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Roaming\pyinstaller
+          key: pyinstaller-bincache-Windows-py311-${{ hashFiles('environment.yml', 'requirements.txt', 'scripts/package/glean_backend.spec') }}
+          restore-keys: |
+            pyinstaller-bincache-Windows-py311-
+
+      - name: Setup miniconda (glean env)
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          environment-file: environment.yml
+          activate-environment: glean
+          auto-activate-base: true
+          auto-update-conda: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: src/frontend/package-lock.json
+
+      - name: Install frontend deps
+        working-directory: src/frontend
+        run: npm ci
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version "^2.0.0" --locked
+
+      - name: Build PyInstaller backend bundle
+        run: |
+          conda init powershell | Out-Null
+          . $PROFILE
+          .\scripts\package\build_windows.ps1 -CondaEnv glean
+
+      - name: Build Tauri Glean.exe (NSIS only)
+        working-directory: src/tauri
+        env:
+          TAURI_BUNDLES: nsis
+        run: cargo tauri build --bundles nsis
+
+      - name: Smoke test Glean.exe
+        shell: bash
+        run: |
+          # Run the bare launcher (no installer) to confirm backend comes up.
+          BIN="src/tauri/target/release/glean-desktop.exe"
+          "$BIN" &
+          APP_PID=$!
+          HEALTH_OK=0
+          for i in {1..60}; do
+            for p in 4173 4174 4175 4176 4177 4178; do
+              if curl -sf "http://127.0.0.1:$p/api/health" | grep -q '"status":"ok"'; then
+                HEALTH_OK=1
+                echo "backend ready on port $p after ${i}s"
+                break 2
+              fi
+            done
+            sleep 1
+          done
+          # Kill the launcher + any spawned GleanBackend.exe
+          taskkill //F //PID $APP_PID 2>/dev/null || true
+          taskkill //F //IM GleanBackend.exe 2>/dev/null || true
+          if [[ $HEALTH_OK -ne 1 ]]; then
+            echo "::error::backend health check failed"
+            exit 1
+          fi
+          echo "smoke test passed"
+
+      - name: Pack artifacts
+        shell: bash
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          NSIS_BIN="src/tauri/target/release/bundle/nsis/Glean_${VERSION}_x64-setup.exe"
+          if [[ ! -f "$NSIS_BIN" ]]; then
+            # Tauri NSIS output naming may differ; glob the actual file
+            NSIS_BIN=$(ls src/tauri/target/release/bundle/nsis/*-setup.exe 2>/dev/null | head -1)
+          fi
+          if [[ -z "$NSIS_BIN" ]]; then
+            echo "::error::NSIS installer not found"
+            exit 1
+          fi
+          cp "$NSIS_BIN" "Glean-${VERSION}-windows-x86_64-setup.exe"
+          ls -lh "Glean-${VERSION}-windows-x86_64-setup.exe"
+          # Zip the PyInstaller backend bundle (one-folder)
+          7z a "GleanBackend-${VERSION}-windows-x86_64.zip" ./build/dist/GleanBackend
+          ls -lh "GleanBackend-${VERSION}-windows-x86_64.zip"
+
+      - name: Ensure Release exists + upload assets
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          $TAG = "${{ steps.ver.outputs.tag }}"
+          $VERSION = "${{ steps.ver.outputs.version }}"
+          $PRIVATE_REPO = "kuaile1407/Glean"
+
+          # Create release if missing
+          gh release create $TAG `
+            --repo $PRIVATE_REPO `
+            --title "Glean $VERSION" `
+            --notes "Release $VERSION (built by Glean-CI public workflow)" `
+            --target develop 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Host "release already exists" }
+
+          # Upload assets
+          gh release upload $TAG `
+            "Glean-$VERSION-windows-x86_64-setup.exe" `
+            "GleanBackend-$VERSION-windows-x86_64.zip" `
+            --repo $PRIVATE_REPO --clobber
