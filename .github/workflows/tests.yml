@@ -167,10 +167,6 @@ jobs:
     name: Frontend E2E (Playwright)
     needs: resolve
     runs-on: ubuntu-latest
-    continue-on-error: true # e2e needs backend at 127.0.0.1:8001 — CI doesn't
-                            # start it, so API-dependent specs fail. Same as
-                            # the old private repo tests.yml. Tracked as a
-                            # separate task to set up backend-on-CI.
     defaults:
       run:
         working-directory: src/frontend
