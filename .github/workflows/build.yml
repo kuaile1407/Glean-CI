@@ -39,9 +39,6 @@ jobs:
           - arch: arm64
             runner: macos-14
             archive-suffix: macos-aarch64
-          - arch: x86_64
-            runner: macos-13
-            archive-suffix: macos-x86_64
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
